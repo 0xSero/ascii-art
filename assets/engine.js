@@ -10,7 +10,8 @@ const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const C = SC.colors || {};
 const BG = hex(C.bg || '#161616'), BRIGHT = hex(C.bright || '#f2f2f0'), HI = hex(C.highlight || '#ffffff'), DIM = hex(C.dim || '#70706e'), RED = hex(C.red || '#dc143c');
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-const TAU = 6.2832;
+const mixc = (a, b, t) => a.map((v, k) => Math.round(v + (b[k] - v) * t));
+const TAU = 6.2832, UNIT = H / 1080;                                    // UNIT: px of a 1080-high canvas, for fine dots that should not follow the lattice
 
 // figure on the lattice
 const F = SC.figure, rows = MAP.split('\n'), S = F.scale || 0.56, P = LAT.px * S, Q = LAT.py * S;
@@ -19,55 +20,86 @@ const OY = (H - rows.length * Q) / 2 + (F.dy || 0);
 const at = (c, r) => [OX + (c + 1) * P, OY + (r + 0.6) * Q];          // map (col,row) -> canvas
 const inRegion = (d, g) => Array.isArray(g) ? d.i >= g[0] && d.i <= g[1] && d.j >= g[2] && d.j <= g[3]
   : ((d.i - g.center[0]) / g.radius[0]) ** 2 + ((d.j - g.center[1]) / g.radius[1]) ** 2 <= 1;   // [c0,c1,r0,r1] box or {center,radius} ellipse
-const dots = [];
+const dots = [], CW = Math.max(1, ...rows.map((r) => r.length)), RH = rows.length, grid = new Uint8Array(CW * RH);
+const RD = LAT.r_dim * (F.dimScale || 1);                             // tones: '.' is 0, '1'-'8' lie between, '#' is 9, '@' is 9 plus a highlight
+const TONES = Array.from({ length: 10 }, (_, k) => { const u = k / 9, f = 1 - (F.sink || 0) * (1 - u); return { c: mixc(BG, mixc(DIM, BRIGHT, u), f), r: RD + (LAT.r_big - RD) * u, dy: LAT.dim_dy * (1 - u), lum: (215 + 30 * u) * f }; });   // sink: how far the dark tones fade into the ground
 rows.forEach((row, j) => [...row].forEach((ch, i) => {
   if (ch === ' ') return;
-  const big = ch === '#' || ch === '@', hi = ch === '@', [x, y] = at(i, j);
+  const hi = ch === '@', k = hi || ch === '#' ? 9 : ch >= '1' && ch <= '8' ? +ch : 0, tone = TONES[k], [x, y] = at(i, j);
   const tn = F.tints && F.tints[i + ',' + j];                         // optional per-cell tint [r,g,b (0-1, max 1), strength, gold]
-  const tc = tn ? (big ? BRIGHT : DIM).map((v, k) => Math.round(v + (tn[k] * (big ? 245 : 215) - v) * tn[3])) : null;
-  dots.push({ i, j, big, hi, x, y: y + (big ? 0 : LAT.dim_dy * S), r: (big ? LAT.r_big * (hi ? 1.12 : 1) : LAT.r_dim * (F.dimScale || 1)) * S, m: 1 + Math.floor(rnd() * 3), ph: rnd() * TAU, parts: [], brk: null, tc, gold: !!(tn && tn[4]) });
+  const tc = tn ? tone.c.map((v, q) => Math.round(v + (tn[q] * tone.lum - v) * tn[3])) : null;
+  grid[j * CW + i] = 1;
+  dots.push({ i, j, big: k > 4, hi, x, y: y + tone.dy * S, r: tone.r * (hi ? 1.12 : 1) * S, c: tc || (hi ? HI : tone.c), m: 1 + Math.floor(rnd() * 3), ph: rnd() * TAU, parts: [], brk: null, tc, gold: !!(tn && tn[4]) });
 }));
+
+// The figure's filled outline on the grid (1 = figure): small gaps are closed and enclosed dark areas (eyes, folds) count as figure.
+// Layers use it to land on the figure, pass behind it, or start from its edge.
+let sil = null;
+function outline() {
+  if (sil) return sil;
+  const m = 3, w = CW + 2 * m, h = RH + 2 * m, a = new Uint8Array(w * h), out = new Uint8Array(w * h), st = [0];
+  const spread = (src) => { const b = new Uint8Array(w * h); for (let j = 1; j < h - 1; j++) for (let i = 2; i < w - 2; i++) scan: for (let q = -1; q <= 1; q++) for (let p = -2; p <= 2; p++) if (src[(j + q) * w + i + p]) { b[j * w + i] = 1; break scan; } return b; };
+  for (let j = 0; j < RH; j++) for (let i = 0; i < CW; i++) a[(j + m) * w + i + m] = grid[j * CW + i];
+  const fat = spread(a); out[0] = 1;
+  while (st.length) { const k = st.pop(), i = k % w; for (const n of [i ? k - 1 : -1, i < w - 1 ? k + 1 : -1, k - w, k + w]) if (n >= 0 && n < w * h && !out[n] && !fat[n]) { out[n] = 1; st.push(n); } }
+  const near = spread(out); sil = new Uint8Array(CW * RH);
+  for (let j = 0; j < RH; j++) for (let i = 0; i < CW; i++) sil[j * CW + i] = grid[j * CW + i] || !near[(j + m) * w + i + m] ? 1 : 0;
+  return sil;
+}
+const cellOf = (x, y) => { const i = Math.round((x - OX) / P - 1), j = Math.round((y - OY) / Q - 0.6); return i >= 0 && i < CW && j >= 0 && j < RH ? j * CW + i : -1; };
+const inside = (x, y) => { const k = cellOf(x, y); return k >= 0 && outline()[k] === 1; };
+const slab = () => outline().reduce((n, v) => n + v, 0) > 0.86 * CW * RH;   // a full rectangle (an uncut photo) has no outline worth landing on
+const ramp = (o, tt, a = 0, b = 0.5) => INTRO ? sstep((o.at?.[0] ?? a * INTRO), (o.at?.[1] ?? b * INTRO), tt) : 1;   // how far a layer has faded in during the intro
 
 // wind: steady drift plus curl of a few sines
 const WD = SC.wind || {}, WDIR = WD.dir || [-1, -0.32], TURB = WD.turb ?? 0.9;
-function vel(x, y) {
+function vel(x, y, dir) {
   const psi = (x, y) => Math.sin(x * 0.0061 + y * 0.0023 + 1.3) * 60 + Math.sin(x * 0.0019 - y * 0.0071 + 4.1) * 70 + Math.sin((x + y) * 0.011 + 2.2) * 22;
-  return [WDIR[0] + (psi(x, y + 1) - psi(x, y - 1)) / 2 * TURB, WDIR[1] - (psi(x + 1, y) - psi(x - 1, y)) / 2 * TURB];
+  return [dir[0] + (psi(x, y + 1) - psi(x, y - 1)) / 2 * TURB, dir[1] - (psi(x + 1, y) - psi(x - 1, y)) / 2 * TURB];
 }
-function windPath(x, y, sp) {                                         // 64 points relative to the start
+function windPath(x, y, sp, dir) {                                    // 64 points relative to the start
   const p = []; let px = x, py = y;
-  for (let s = 0; s < 64; s++) { p.push(px - x, py - y); const [vx, vy] = vel(px, py); px += vx * sp * (0.3 + s / 40); py += vy * sp * (0.3 + s / 40) * 0.55; }
+  for (let s = 0; s < 64; s++) { p.push(px - x, py - y); const [vx, vy] = vel(px, py, dir || WDIR); px += vx * sp * (0.3 + s / 40); py += vy * sp * (0.3 + s / 40) * (dir ? 1 : 0.55); }
   return p;
 }
 const parts = [];                                                     // wind particles from every source
 const age = (p, t) => ((t / LOOP) * p.cyc + p.ph) % 1;
-function addPart(src, x, y, r, big, red, cyc, color, speed) {
-  const p = { src, x, y, r, big, red, color, ph: rnd(), cyc: cyc || (rnd() < 0.7 ? 2 : 1), path: windPath(x, y, speed || 10 + rnd() * 12) };
+function addPart(src, x, y, r, big, red, cyc, color, speed, dir) {
+  const p = { src, x, y, r, big, red, color, ph: rnd(), cyc: cyc || (rnd() < 0.7 ? 2 : 1), path: windPath(x, y, speed || 10 + rnd() * 12, dir) };
   parts.push(p); return p;
 }
 
-const g = cv.getContext('2d'), dpr = opt.dpr || 1;
-cv.width = W * dpr; cv.height = H * dpr; g.scale(dpr, dpr);
+const dpr = opt.dpr || 1, gpu = opt.gpu ? glSink(cv) : null, g = gpu ? null : cv.getContext('2d');   // gpu: live page; 2D: exports and fallback
+cv.width = W * dpr; cv.height = H * dpr; if (g) g.scale(dpr, dpr);
 const inks = new WeakMap();                                             // colour -> its 128 blends toward the ground, built as needed
 function col(c, a) {
   let m = inks.get(c); if (!m) inks.set(c, m = []);
   const q = Math.round(a * 127), v = q / 127;
   return m[q] || (m[q] = `rgb(${Math.round(BG[0] + (c[0] - BG[0]) * v)},${Math.round(BG[1] + (c[1] - BG[1]) * v)},${Math.round(BG[2] + (c[2] - BG[2]) * v)})`);
 }
-const SHAPE = SC.shape || 'circle', RB = LAT.r_big * S;                   // circle | square | diamond | ascii (a character picked by dot size)
+const SHAPE = SC.shape || 'circle', RB = LAT.r_big * S, KIND = { square: 1, diamond: 2 }[SHAPE] || 0;   // circle | square | diamond | ascii
+const GLY = SHAPE === 'ascii' ? [...(SC.ramp || '.:-=+*#%@')] : null, GPX = RB * 3 * (SC.glyph || 1), GFONT = 'ui-monospace, Consolas, Menlo, monospace';
+const gly = (r) => Math.max(0, Math.min(GLY.length - 1, Math.round((r / S - RD) / Math.max(0.1, LAT.r_big * 1.12 - RD) * (GLY.length - 1))));   // ascii: dot size -> character
 function dot(x, y, r, c, a) {
-  if (a <= 0.015) return;
-  g.fillStyle = col(c, Math.min(1, a));
+  if (a <= 0.015 || r <= 0) return;
+  if (a > 1) a = 1;
+  if (gpu) {
+    const R = BG[0] + (c[0] - BG[0]) * a, G = BG[1] + (c[1] - BG[1]) * a, B = BG[2] + (c[2] - BG[2]) * a;
+    if (GLY) gpu.put(3 + gly(r), x, y, GPX * 0.667, GPX * 0.667, R, G, B); else { const q = KIND === 2 ? r * 1.25 : r; gpu.put(KIND, x, y, q, q, R, G, B); }
+    return;
+  }
+  g.fillStyle = col(c, a);
   if (SHAPE === 'square') { g.fillRect(x - r, y - r, 2 * r, 2 * r); return; }
-  if (SHAPE === 'ascii') { const k = r / RB; g.fillText(k > 1.05 ? '@' : k > 0.8 ? '#' : k > 0.55 ? '*' : k > 0.35 ? ':' : '.', x, y); return; }
+  if (GLY) { g.fillText(GLY[gly(r)], x, y); return; }
   g.beginPath();
   if (SHAPE === 'diamond') { const q = r * 1.25; g.moveTo(x, y - q); g.lineTo(x + q, y); g.lineTo(x, y + q); g.lineTo(x - q, y); g.closePath(); } else g.arc(x, y, r, 0, TAU);
   g.fill();
 }
+function block(x, y, w, h) { if (gpu) gpu.put(1, x + w / 2, y + h / 2, w / 2, h / 2, BG[0], BG[1], BG[2]); else { g.fillStyle = `rgb(${BG})`; g.fillRect(x, y, w, h); } }   // ground-coloured: hides what is behind
 const breakA = (d, tt) => d.brk == null ? 1 : 1 - sstep(d.brk, d.brk + 0.8, tt);
 
 // ---------- layers ----------
-const L = [];
+const L = [], mods = [];                                              // mods: (dot, {x, y, r, a, c}, tt, t, T) => reshape one figure dot before it is drawn
 const make = {
   // bust dots that break away (a hole in the figure): region box/ellipse, ragged edge, timing
   hole(o) {
@@ -92,15 +124,19 @@ const make = {
     });
     const gl = (o.glows || []).map(g => ({ c: at(g.at[0], g.at[1]), r: (g.r ?? 2.2) * P,
       col: hex(g.color || '#e02440'), cy: g.cycles ?? 2, amp: g.amp ?? 0.9, ph: g.phase ?? 0 }));
+    const q = { x: 0, y: 0, r: 0, a: 0, c: null }, enter = o.instant || !INTRO ? 'none' : o.enter || 'fade';   // how it arrives: none | fade | assemble | scan | type
+    const from = enter === 'assemble' ? dots.map(() => { const a = rnd() * TAU, r = (0.3 + 0.9 * rnd()) * H * 0.45; return [Math.cos(a) * r, Math.sin(a) * r, rnd() * 0.5 * INTRO]; }) : null;
     return { draw(tt, t, T) {
       const by = OY - 200 + (t / LOOP) * (rows.length * Q + 400);
-      const fin = o.instant ? 1 : INTRO ? sstep(0, 1.4, tt) : 1;                          // present from the first frame, or written in during the intro
-      for (const d of dots) {
+      const fin = enter === 'fade' ? sstep(0, Math.min(1.4, INTRO), tt) : 1;              // present from the first frame, or written in during the intro
+      const arriving = enter !== 'none' && enter !== 'fade' && tt < INTRO;
+      for (let n = 0; n < dots.length; n++) {
+        const d = dots[n];
         let a = 1 - (o.shimmer ?? 0.08) * (0.5 + 0.5 * Math.sin(T * d.m + d.ph));          // bright stays near full
         if (band) a += Math.exp(-(((d.y - by) / 70) ** 2)) * (d.big ? 0.1 : 0.45);
         if (pl) { const dd = Math.hypot(d.x - pl[0], d.y - pl[1]);                          // answering the arriving signal
           if (dd < pr) a += (1 - dd / pr) * (0.55 + 0.45 * Math.sin(T * 2 - dd * 0.02)) * (d.big ? 0.45 : 0.85); }
-        let colr = d.tc || (d.hi ? HI : d.big ? BRIGHT : DIM);
+        let colr = d.c;
         for (const fl of fls) {                                                              // the signal floods her with colour
           let q;                                                                             // 0 centre .. 1 edge of the mask
           if (fl.el) { const dx = d.x - fl.c[0], dy = d.y - fl.c[1],                         // ellipse mask: colour only what sits on the feature
@@ -120,18 +156,148 @@ const make = {
             colr = colr.map((v, k) => Math.round(v + (g.col[k] - v) * Math.min(1, w)));
             a *= 1 + 0.5 * w; rr = d.r * (1 + 0.35 * w); } }
         for (const p of d.parts) a *= 0.15 + 0.85 * sstep(0.04, 0.45, age(p, t));
-        dot(d.x, d.y, rr, colr, a * breakA(d, tt) * fin);
+        q.x = d.x; q.y = d.y; q.r = rr; q.c = colr; q.a = a * breakA(d, tt) * fin;
+        if (arriving) {
+          if (from) { const f = from[n], e = (1 - sstep(f[2], f[2] + 0.5 * INTRO, tt)) ** 2; q.x += f[0] * e; q.y += f[1] * e; q.a *= sstep(0, 0.3, tt) * (1 - 0.6 * e); }
+          else { const t0 = (enter === 'scan' ? d.j / RH : n / dots.length) * 0.86 * INTRO, u = sstep(t0, t0 + 0.12 * INTRO, tt); q.a *= u > 0 ? 1 : 0; q.r *= 1 + 0.7 * u * (1 - u) * 4 * (enter === 'scan' ? 1 : 0.4); }
+        }
+        for (const m of mods) m(d, q, tt, t, T);
+        dot(q.x, q.y, q.r, q.c, q.a);
+      }
+    } };
+  },
+  // ---- figure modifiers: they move, resize or recolour the figure's own dots ----
+  // wave: dot size (and position) rides a wave, rippling out from a point or sweeping along an angle
+  wave(o) {
+    const [cx, cy] = o.at ? at(o.at[0], o.at[1]) : [W / 2, H / 2], an = (o.angle ?? 90) * TAU / 360, ux = Math.cos(an), uy = Math.sin(an), len = o.length ?? 260, cyc = o.cycles ?? 2, size = o.size ?? 0.45, push = o.push ?? 0;
+    mods.push((d, q, tt, t, T) => {
+      const dx = d.x - cx, dy = d.y - cy, s = o.linear ? dx * ux + dy * uy : Math.hypot(dx, dy), w = Math.sin(T * cyc - s / len * TAU);
+      q.r *= 1 + size * w; q.a *= 1 - 0.35 * size * (1 - w);
+      if (push) { const n = o.linear ? 1 : s || 1; q.x += (o.linear ? ux : dx / n) * push * w; q.y += (o.linear ? uy : dy / n) * push * w; }
+    });
+    return {};
+  },
+  // dissolve: a gust carries the figure off dot by dot, then new dots arrive from upwind and rebuild it
+  dissolve(o) {
+    const n = Math.hypot(WDIR[0], WDIR[1]) || 1, ux = WDIR[0] / n, uy = WDIR[1] / n, D = o.distance ?? 520, sw = o.swirl ?? 0.5, hold = Math.min(0.8, o.hold ?? 0.4), rest = 1 - hold, w = 0.28 * rest;
+    const pr = dots.map((d) => d.x * ux + d.y * uy), lo = Math.min(...pr), hi = Math.max(...pr);
+    dots.forEach((d, k) => { d.ds = Math.min(1, Math.max(0, 1 - (pr[k] - lo) / (hi - lo || 1) + (rnd() - 0.5) * 0.22)) * 0.34 * rest; d.dd = D * (0.35 + 0.9 * rnd()); d.dr = rnd() < (o.red ?? 0.03); });
+    mods.push((d, q, tt, t) => {
+      const u = t / LOOP, o0 = hold + d.ds, i0 = hold + 0.38 * rest + d.ds, out = u < o0 + w + (i0 - o0 - w) / 2;
+      const e = out ? sstep(o0, o0 + w, u) : 1 - sstep(i0, i0 + w, u);
+      if (e <= 0) return;
+      const k = e ** 1.5 * d.dd * (out ? 1 : -1), s = Math.sin(d.ph + e * 3.4) * e * d.dd * sw * 0.4;
+      q.x += ux * k - uy * s; q.y += uy * k + ux * s; q.a *= (1 - e) ** 1.1; q.r *= 1 - 0.45 * e; if (d.dr) q.c = RED;
+    });
+    return {};
+  },
+  // scan: a bright row sweeps down the figure, which glows behind it and fades until the next pass
+  scan(o) {
+    const top = OY - 2 * Q, span = RH * Q + 4 * Q, cyc = o.passes ?? 2, fade = (o.fade ?? 0.6) * span, floor = o.floor ?? 0.35, jit = o.jitter ?? 0;
+    mods.push((d, q, tt, t) => {
+      const line = (((t / LOOP) * cyc) % 1) * span, b = (line - (d.y - top) + span) % span, gl = Math.exp(-b / fade * 2.2), hot = b < 1.6 * Q ? 1 - b / (1.6 * Q) : 0;
+      q.a *= floor + (1 - floor) * gl; q.r *= 1 + 0.4 * hot; if (hot > 0.35) q.c = HI; if (jit && hot > 0) q.x += Math.sin(d.j * 12.9 + Math.floor(t * 18) * 78.2) * jit * hot;
+    });
+    return {};
+  },
+  // glitch: now and then a few rows jump sideways by whole cells, trailing an accent-coloured ghost
+  glitch(o) {
+    const slots = Math.max(1, Math.round((o.rate ?? 7) * LOOP)), reach = Math.max(1, Math.round(o.reach ?? 5));
+    const plan = Array.from({ length: slots }, () => rnd() < (o.amount ?? 0.4) ? Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => { const j = Math.floor(rnd() * RH); return [j, j + Math.floor(rnd() * RH * 0.09), (rnd() < 0.5 ? -1 : 1) * (1 + Math.floor(rnd() * reach))]; }) : []);
+    let now = [];
+    mods.push((d, q) => { for (const [a, b, s] of now) if (d.j >= a && d.j <= b) q.x += s * P; });
+    return { pre(tt, t) { now = plan[Math.floor(t / LOOP * slots) % slots]; },
+      draw() { for (const [a, b, s] of now) for (const d of dots) if (d.big && d.j >= a && d.j <= b) dot(d.x - s * P * 0.6, d.y, d.r * 0.85, RED, 0.7); } };   // list it before `figure`, so the ghost lies underneath
+  },
+  // ---- weather and surroundings: these know where the figure is ----
+  // rain: drops fall across the whole frame, near and far. Those in the figure's plane land on its outline, splash, and run down its dots.
+  // Slow, swaying and without streaks it is snow.
+  rain(o) {
+    const sl = Math.tan((o.slant ?? 5) * TAU / 360), len = (o.streak ?? 44) * UNIT, sway = (o.sway ?? 0) * UNIT, rest = o.rest ?? 0.35, splash = o.splash ?? 1, size = o.size ?? 1;
+    const gap = 4.2 * UNIT, steps = Math.max(1, Math.round(len / gap)), lift = Math.abs(sl) * H, flat = slab(), wet = new Float32Array(CW * RH), sh = outline(), ev = [], tops = [];
+    const fx = (e, y) => e.x0 + sl * y + (sway ? sway * Math.sin(y * 0.011 / UNIT + e.ph) : 0);
+    for (let k = Math.round((o.rate ?? 240) * LOOP); k > 0; k--) {
+      const e = { x0: -Math.max(0, sl) * H + rnd() * (W + lift), z: rnd(), near: rnd() < (flat ? 0.6 : o.front ?? 0.15), hy: null, cell: -1, t0: rnd() * LOOP, q: rnd(), red: rnd() < (o.red ?? 0.02), ph: rnd() * TAU };
+      if (!e.near && !flat && rnd() < (o.hit ?? 0.8)) for (let y = 0; y < H; y += Q * 0.5) if (inside(fx(e, y), y)) { if (y > 0) { e.hy = y; e.cell = cellOf(fx(e, y), y); if (!grid[e.cell] && e.cell + CW < grid.length) e.cell += CW; } break; }
+      const span = (e.hy ?? H + len) + len; e.v = Math.max((o.speed ?? 1.15) * H * (0.6 + 0.55 * e.z), span / Math.max(0.2, LOOP * 0.95 - rest)); e.fall = span / e.v; ev.push(e);
+    }
+    for (let i = 0; i < CW; i++) for (let j = 0; j < RH; j++) if (sh[j * CW + i]) { tops.push([i, j]); break; }
+    const runs = Array.from({ length: tops.length && !flat ? Math.round((o.runoff ?? 30) * LOOP / 8) : 0 }, () => {
+      let [i, j] = tops[Math.floor(rnd() * tops.length)]; const cells = [], max = RH * (0.15 + 0.5 * rnd());
+      while (cells.length < max && j < RH && sh[j * CW + i]) { cells.push(j * CW + i); j++; if (rnd() < 0.28) i = Math.min(CW - 1, Math.max(0, i + (rnd() < 0.5 ? -1 : 1))); }
+      return { cells, t0: rnd() * LOOP, v: Math.max((6 + 8 * rnd()) * RH / 50, (cells.length + 9) / (LOOP * 0.95)) };
+    });
+    mods.push((d, q) => { const w = wet[d.j * CW + d.i]; if (w > 0) { q.r *= 1 + 0.45 * w; q.a = Math.max(q.a, w); if (w > 0.3) q.c = HI; } else if (w < 0) { q.a *= 1 + 0.62 * w; q.r *= 1 + 0.22 * w; } });
+    return {
+      pre(tt, t) {
+        wet.fill(0); const live = ramp(o, tt);
+        for (const r of runs) { const h = Math.floor(((t - r.t0 + LOOP) % LOOP) * r.v); for (let k = 8; k >= 0; k--) { const c = r.cells[h - k]; if (c !== undefined) wet[c] = k ? Math.min(wet[c], -(1 - k / 9) * live) : live; } }
+        for (const e of ev) if (e.cell >= 0 && e.q <= live) { const u = ((t - e.t0 + LOOP) % LOOP - e.fall) / rest; if (u >= 0 && u < 1) wet[e.cell] = Math.max(wet[e.cell], (1 - u) * 0.9); }
+      },
+      draw(tt, t) {
+        const live = ramp(o, tt);
+        for (const e of ev) {
+          if (e.q > live) continue;
+          const a = (t - e.t0 + LOOP) % LOOP; if (a > e.fall + rest) continue;
+          const c = e.red ? RED : e.z > 0.35 || e.near ? BRIGHT : DIM, r = (0.6 + 0.7 * e.z) * UNIT * size, al = 0.3 + 0.6 * e.z;
+          if (a < e.fall) { const y = e.v * a - len; for (let k = 0; k < steps; k++) { const yy = y - k * gap; if (yy < -4 || yy > H + 4) continue; const xx = fx(e, yy); if (!e.near && inside(xx, yy)) continue; dot(xx, yy, r * (1 - 0.5 * k / steps), c, al * (1 - k / steps) ** 1.2); } continue; }
+          if (e.hy == null) continue;
+          const s = a - e.fall, u = s / rest, x = fx(e, e.hy), y = e.hy - Q * 0.3;
+          if (!splash) { dot(x, y, r, c, al * (1 - u)); continue; }
+          for (let k = 0; k < 4; k++) { const an = -TAU * (0.09 + 0.107 * k + 0.02 * Math.sin(e.ph + k)), sp = (70 + 60 * ((e.ph * (k + 1)) % 1)) * UNIT * splash; dot(x + Math.cos(an) * sp * s, y + Math.sin(an) * sp * s + 210 * UNIT * s * s, r * 0.85, c, al * (1 - u)); }
+        }
+      },
+    };
+  },
+  // matrix: heads run down the grid's own columns with fading tails; the figure lights up as they cross it
+  matrix(o) {
+    const c0 = Math.ceil(-OX / P - 1), c1 = Math.floor((W - OX) / P - 1), r0 = Math.ceil(-OY / Q - 0.6), r1 = Math.floor((H - OY) / Q - 0.6), R = r1 - r0 + 1, lit = new Float32Array(CW * RH), sh = outline(), st = [], floor = o.floor ?? 0.5;
+    for (let c = c0; c <= c1; c++) for (let n = o.density ?? 0.8; n > 0; n--) if (rnd() < n) st.push({ c, len: Math.max(2, Math.round((o.tail ?? 14) * (0.5 + rnd()))), cyc: 1 + Math.floor(rnd() * (o.speed ?? 3)), ph: rnd(), red: rnd() < (o.red ?? 0.02) });
+    const each = (t, fn) => { for (const s of st) { const h = Math.floor((((t / LOOP) * s.cyc + s.ph) % 1) * (R + s.len)); for (let k = 0; k < s.len; k++) { const j = r0 + h - k; if (j >= r0 && j <= r1) fn(s, j, 1 - k / s.len, k === 0); } } };
+    const key = (i, j) => i >= 0 && i < CW && j >= 0 && j < RH ? j * CW + i : -1;
+    mods.push((d, q, tt) => { const on = ramp(o, tt), v = lit[d.j * CW + d.i]; q.a *= 1 - on + on * (floor + (1 - floor) * v); if (v > 0.93) { q.c = HI; q.r *= 1 + 0.3 * on; } });
+    return {
+      pre(tt, t) { lit.fill(0); each(t, (s, j, v) => { const k = key(s.c, j); if (k >= 0) lit[k] = Math.max(lit[k], v); }); },
+      draw(tt, t) { const on = ramp(o, tt) * (o.strength ?? 0.7); each(t, (s, j, v, head) => { const k = key(s.c, j); if (k >= 0 && sh[k]) return; const [x, y] = at(s.c, j); dot(x, y, (RD + (LAT.r_big - RD) * 0.75 * v) * S, s.red ? RED : head ? HI : v > 0.6 ? BRIGHT : DIM, on * (head ? 1 : 0.12 + 0.75 * v * v)); }); },
+    };
+  },
+  // orbit: a tilted ring of motes circling the figure, hidden where it passes behind
+  orbit(o) {
+    const [cx, cy] = at(o.center[0], o.center[1]), R = o.radius ?? 420, ti = (o.tilt ?? 74) * TAU / 360, ro = (o.roll ?? -12) * TAU / 360, ct = Math.cos(ti), si = Math.sin(ti), cr = Math.cos(ro), sr = Math.sin(ro), cyc = o.cycles ?? 1;
+    const ps = Array.from({ length: o.count ?? 800 }, () => { const e = rnd() + rnd() - 1; return { a: rnd() * TAU, R: R * (1 + e * (o.width ?? 0.2)), cyc: e < -0.3 ? cyc * 2 : cyc, z: (rnd() - 0.5) * R * (o.thick ?? 0.03), r: 0.8 + rnd() * 1.3, q: rnd(), red: rnd() < (o.red ?? 0.03) }; });
+    return { draw(tt, t, T) {
+      const on = ramp(o, tt, 0.1, 0.9);
+      for (const p of ps) {
+        if (p.q > on) continue;
+        const a = p.a + T * p.cyc, X = Math.cos(a) * p.R, Z = Math.sin(a) * p.R, Y = Z * ct + p.z * si, dep = Z * si / R, x = cx + X * cr - Y * sr, y = cy + X * sr + Y * cr;   // dep > 0: in front
+        if (dep < 0 && inside(x, y)) continue;
+        dot(x, y, p.r * (1 + 0.35 * dep) * UNIT, p.red ? RED : BRIGHT, 0.55 + 0.4 * dep);
+      }
+    } };
+  },
+  // halo: rings of dots behind the figure, turning against each other while light ripples outward
+  halo(o) {
+    const [cx, cy] = at(o.center[0], o.center[1]), R = o.radius ?? 460, inner = o.inner ?? 0.6, n = Math.max(1, o.rings ?? 6), pitch = (o.pitch ?? 14) * UNIT;
+    const rg = Array.from({ length: n }, (_, k) => { const r = R * (inner + (1 - inner) * (n > 1 ? k / (n - 1) : 1)), m = Math.max(12, Math.round(TAU * r / pitch)); return { k, r, m, step: (TAU / m) * (k % 2 ? -1 : 1) * Math.round(o.spin ?? 3), red: Array.from({ length: m }, () => rnd() < (o.red ?? 0.01)) }; });
+    return { draw(tt, t, T) {
+      for (const c of rg) {
+        const on = INTRO ? sstep(INTRO * (0.1 + 0.55 * c.k / n), INTRO * (0.4 + 0.55 * c.k / n), tt) : 1; if (on <= 0.01) continue;
+        const rr = c.r * (0.82 + 0.18 * on), lum = on * (0.3 + 0.6 * (0.5 + 0.5 * Math.sin(T * (o.waves ?? 2) - c.k * 1.05))), ink = c.k % 2 ? DIM : BRIGHT, hot = mixc(ink, RED, Math.sin(Math.PI * t / LOOP) ** 2);   // red fades out at the loop point, where the ring's dots trade places
+        for (let i = 0; i < c.m; i++) { const a = TAU * i / c.m + c.step * t / LOOP, x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr; if (!o.front && inside(x, y)) continue; dot(x, y, (c.k % 2 ? 1.5 : 2.5) * UNIT, c.red[i] ? hot : ink, lum); }
       }
     } };
   },
   // embers: sparks rise off the gold (tinted) cells without dimming them; gold motes plus red streaks
   embers(o) {
-    const src = dots.filter((d) => d.gold && d.big && (!o.region || inRegion(d, o.region)));
+    // edge: only from the rim of the outline, so they rise against the ground instead of over the face. dir: their own wind.
+    const sh = o.edge ? outline() : null, rim = (d) => !d.j || !sh[(d.j - 1) * CW + d.i] || !d.i || d.i === CW - 1 || !sh[d.j * CW + d.i - 1] || !sh[d.j * CW + d.i + 1];
+    const src = dots.filter((d) => d.gold && (d.big || o.edge) && (!o.region || inRegion(d, o.region)) && (!sh || rim(d)));
     const GOLD = hex(o.color || '#e2b04a');
-    for (const d of src) if (rnd() < (o.density ?? 0.35)) {
+    for (const d of src) for (let n = o.density ?? 0.35; n > 0; n--) if (rnd() < n) {
       const red = rnd() < (o.red ?? 0.3);
-      addPart(null, d.x + (rnd() - 0.5) * 3, d.y + (rnd() - 0.5) * 3, d.r * (red ? 1 : 0.7), true, red, rnd() < 0.5 ? 1 : 2, red ? null : GOLD, (o.speed ?? 12) * (0.7 + rnd() * 0.6));
+      addPart(null, d.x + (rnd() - 0.5) * 3, d.y + (rnd() - 0.5) * 3, o.edge ? (o.size ?? 1.5) * UNIT * (0.5 + 0.9 * rnd()) : d.r * (red ? 1 : 0.7), true, red, rnd() < 0.5 ? 1 : 2, red ? null : GOLD, (o.speed ?? 12) * (0.7 + rnd() * 0.6), o.dir);
     }
+    for (let n = o.ambient ?? 0; n > 0; n--) addPart(null, rnd() * W, H * (0.3 + 0.8 * rnd()), (o.size ?? 1.5) * UNIT * (0.3 + 0.8 * rnd()), true, rnd() < (o.red ?? 0.3) * 0.5, rnd() < 0.5 ? 1 : 2, GOLD, (o.speed ?? 12) * (0.6 + rnd() * 0.8), o.dir).behind = true;   // sparks from below, passing behind the figure
     return {};
   },
   // dots of the figure peel off into the wind; more from the windward edge
@@ -142,7 +308,7 @@ const make = {
       const edge = WDIR[0] < 0 ? d.i - c0 : c1 - d.i;
       const w = Math.min(1, Math.max(0, 1 - edge / (c1 - c0 + 1))) ** 1.2;
       const n = rnd() < (0.2 + 0.8 * w) * (o.density ?? 1) ? 1 + Math.floor(rnd() * (1 + 3 * w)) : 0;
-      for (let k = 0; k < n; k++) d.parts.push(addPart(d, d.x + (rnd() - 0.5) * 3, d.y + (rnd() - 0.5) * 3, d.r, d.big, rnd() < (o.red ?? 0.035)));
+      for (let k = 0; k < n; k++) d.parts.push(addPart(d, d.x + (rnd() - 0.5) * 3, d.y + (rnd() - 0.5) * 3, d.r, d.big, rnd() < (o.red ?? 0.035), 0, d.tc));   // dust keeps the colour of the dot it left
     }
     return {};
   },
@@ -190,7 +356,7 @@ const make = {
         const band = Math.exp(-(((rr - ((t / LOOP) * sweep)) * 3.4) ** 2)) * (1 - rr) * sstep(0, 0.12, t / LOOP) * (1 - sstep(0.88, 1, t / LOOP));   // off at the loop point
         if (rr < core) { dot(x, y, s.d.r * (1.1 + 0.06 * Math.sin(T * 2 + s.ph)), HI, on2); continue; }
         const a = (s.d.big ? 0.92 : 0.82) + w * (s.d.big ? wv.amp : wv.amp * 1.5) + band * (s.d.big ? 0.45 : 0.8);
-        dot(x, y, s.d.r, s.d.big ? BRIGHT : DIM, Math.min(1, a) * on2 * breakA(s.d, tt));
+        dot(x, y, s.d.r, s.d.c, Math.min(1, a) * on2 * breakA(s.d, tt));
       }
       const born = INTRO ? sstep(INTRO - 1.4, INTRO, tt) : 1;
       for (const p of mt) {
@@ -267,7 +433,7 @@ const make = {
     function drawCells() {
       for (const c of cells.values()) {                                 // lattice part: same grid, sizes and tones as the figure
         const av = c.b / c.n, big = av > (o.latticeSplit ?? 0.5), [x, y] = at(c.ci, c.cj);
-        g.fillStyle = `rgb(${BG})`; g.fillRect(x - P / 2, y - Q / 2, P, Q);  // occlude the figure / earlier tentacles in this cell
+        block(x - P / 2, y - Q / 2, P, Q);                             // occlude the figure / earlier tentacles in this cell
         if (c.ed * 2 > c.n && c.fade > 0.5) { dot(x, y + LAT.dim_dy * S, LAT.r_dim * S, DIM, c.fade); continue; }   // dim outline separates bodies
         if (c.su * 2 >= c.n && c.n > 1) {                             // sucker: a ring, bright rim with a dark centre
           dot(x, y, LAT.r_big * S * 1.05, BRIGHT, c.fade); dot(x, y, LAT.r_big * S * 0.5, BG, 1); continue;
@@ -312,7 +478,7 @@ const make = {
     function drawCells() {
       for (const c of cells.values()) {
         const av = c.b / c.n, [x, y] = at(c.ci, c.cj);
-        g.fillStyle = `rgb(${BG})`; g.fillRect(x - P / 2, y - Q / 2, P, Q);      // the band hides what is behind it
+        block(x - P / 2, y - Q / 2, P, Q);                             // the band hides what is behind it
         if (av > 0.96) dot(x, y, LAT.r_big * S * 1.12, HI, c.fade);
         else if (av > 0.56) dot(x, y, LAT.r_big * S, BRIGHT, c.fade);
         else dot(x, y + LAT.dim_dy * S, LAT.r_dim * S, DIM, c.fade);
@@ -406,13 +572,17 @@ const make = {
     const [tx0, ty0] = at(o.to[0], o.to[1]), ty = ty0 + (o.sink ?? 0.4) * Q;   // motes die just past the hairline
     const n = o.count ?? 700, span = o.span ?? 700, sway = o.sway ?? 42;
     const spd = o.speed ?? 1;                                                   // >1: the fall recycles faster (integer cycle counts)
+    // funnel: 1 converges on the point (a signal entering the crown), 0 falls straight as a shaft. through: motes pass behind and in
+    // front of the figure down to the bottom of the frame instead of sinking in at `to`.
+    const fun = o.funnel ?? 1, thru = o.through ? H + 40 : 0;
     const gauss = () => (rnd() + rnd() + rnd()) / 3 - 0.5;                      // spawn denser along the column axis
-    const ps = Array.from({ length: n }, () => ({ sx: tx0 + gauss() * span, y0: -30 - rnd() * 70,
+    const ps = Array.from({ length: n }, () => ({ sx: tx0 + (thru ? rnd() - 0.5 : gauss()) * span, y0: -30 - rnd() * 70,
       ph: rnd(), q: rnd(), cyc: Math.max(1, Math.round((rnd() < 0.72 ? 1 : 2) * spd)), red: rnd() < (o.red ?? 0.03),
       r: 1.05 + rnd() * 1.05, tw: rnd() * TAU, amp: sway * (0.5 + rnd() * 0.8), tn: (o.turns ?? 2.5) + (rnd() - 0.5) * 1.2 }));
+    if (thru) for (const p of ps) p.front = rnd() < (o.front ?? 0.2);
     const pt = (p, u, T, sf = 1) => {
-      const y = p.y0 + (ty - p.y0) * Math.pow(u, 1.3);                          // the fall accelerates
-      const conv = Math.pow(1 - u, 1.5);                                        // ...and narrows toward the crown
+      const y = p.y0 + ((thru || ty) - p.y0) * Math.pow(u, 1.3);                // the fall accelerates
+      const conv = 1 - fun * (1 - Math.pow(1 - u, 1.5));                        // ...and narrows toward the crown
       const sw = Math.sin(TAU * p.tn * u + p.tw) * p.amp * (0.25 + 0.75 * u) * Math.sin(Math.PI * Math.min(1, u * 1.06)) ** 0.8;
       const axis = (o.axisSway ?? 16) * Math.sin(T + y * 0.0045);               // the whole column breathes sideways
       return [tx0 + ((p.sx - tx0) * conv + sw + axis) * sf, y];
@@ -433,11 +603,13 @@ const make = {
         if (p.red) {
           for (let k = 12; k >= 0; k--) {                                       // a crimson packet with a tapering tail
             const uk = Math.max(0, u - k * 0.008), [bx, by] = pt(p, uk, T, spanF);
+            if (thru && !p.front && inside(bx, by)) continue;
             dot(bx, by, Math.max(0.7, r * (1 - k / 14)), RED, a * (1 - k / 13) ** 1.4 * 0.9);
           }
           continue;
         }
         const [x, y] = pt(p, u, T, spanF);
+        if (thru && !p.front && inside(x, y)) continue;
         dot(x, y, r, pulse > 0.3 || p.r > 1.15 ? BRIGHT : DIM, Math.min(1, a) * 1.05);
       }
     } };
@@ -527,26 +699,75 @@ function drawParts(tt, t) {
     const px = (i) => ox + p.path[2 * i], py = (i) => oy + p.path[2 * i + 1];
     const a = sstep(0, 0.03, u) * (1 - u) ** 0.9 * (p.big ? 1 : 1.4) * alive, r = p.r * (1 - 0.6 * sstep(0, 0.7, u)) + 0.5;
     if (a <= 0.01) continue;
-    if (!p.red) { dot(px(k) + (px(k2) - px(k)) * fr, py(k) + (py(k2) - py(k)) * fr, r, p.color || (p.big ? BRIGHT : DIM), a); continue; }
+    const put = (x, y, r, c, a) => { if (!p.behind || !inside(x, y)) dot(x, y, r, c, a); };
+    if (!p.red) { put(px(k) + (px(k2) - px(k)) * fr, py(k) + (py(k2) - py(k)) * fr, r, p.color || (p.big ? BRIGHT : DIM), a); continue; }
     for (let n = 22; n >= 0; n--) {                                   // crimson streak: head plus fading tail
       const fb = Math.max(0, f - n * 0.8), kb = Math.floor(fb), kb2 = Math.min(63, kb + 1), q = fb - kb;
-      dot(px(kb) + (px(kb2) - px(kb)) * q, py(kb) + (py(kb2) - py(kb)) * q, Math.max(0.8, r * (1 - n / 24)), RED, a * (1 - n / 23) ** 1.4);
+      put(px(kb) + (px(kb2) - px(kb)) * q, py(kb) + (py(kb2) - py(kb)) * q, Math.max(0.8, r * (1 - n / 24)), RED, a * (1 - n / 23) ** 1.4);
     }
   }
 }
 
 function render(tt) {
   const t = (((tt - INTRO) % LOOP) + LOOP) % LOOP, T = t / LOOP * TAU;
-  g.fillStyle = `rgb(${BG})`; g.fillRect(0, 0, W, H);
-  if (SHAPE === 'ascii') { g.font = `bold ${(RB * 3).toFixed(1)}px ui-monospace, Consolas, Menlo, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle'; }
+  if (gpu) gpu.begin(W, H, dpr, BG, GLY, GFONT);
+  else {
+    g.fillStyle = `rgb(${BG})`; g.fillRect(0, 0, W, H);
+    if (GLY) { g.font = `bold ${GPX.toFixed(1)}px ${GFONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; }
+  }
+  for (const l of L) if (l.pre) l.pre(tt, t, T);
   for (const l of L) if (l.draw) l.draw(tt, t, T);
   drawParts(tt, t);
+  if (gpu) gpu.end();
 }
 return { render, LOOP, INTRO, W, H, OX, OY, P, Q };
 }
 
+// WebGL2 renderer for live pages: every mark is one instanced quad, so tens of thousands of dots stay smooth.
+// Returns null where WebGL2 is missing; the scene then draws with the 2D context.
+function glSink(cv) {
+  if (cv.sink) return cv.sink;
+  const gl = cv.getContext('webgl2', { alpha: false, antialias: false });
+  if (!gl) return null;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }, pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, `#version 300 es
+layout(location=0) in vec4 p; layout(location=1) in vec4 c; uniform vec2 res; uniform float k; out vec2 v; flat out vec2 h; flat out vec4 m;
+void main(){ vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; h=p.zw*k; vec2 e=h+1.; v=q*e; m=c; gl_Position=vec4((p.xy*k+q*e)/res*vec2(2.,-2.)+vec2(-1.,1.),0.,1.); }`));
+  gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float; in vec2 v; flat in vec2 h; flat in vec4 m; uniform sampler2D tex; uniform float ng; out vec4 o;
+void main(){ float kind=floor(m.a*255.+.5), d, f=1.;
+ if(kind>2.5){ vec2 u=v/h; if(abs(u.x)>1.||abs(u.y)>1.) discard; float a=texture(tex,vec2((kind-3.+u.x*.5+.5)/ng,u.y*.5+.5)).r; o=vec4(m.rgb*a,a); return; }
+ if(kind<.5){ float r=max(h.x,.5); f=h.x/r; f*=f; d=length(v)-r; }
+ else if(kind<1.5){ vec2 q=abs(v)-h; d=max(q.x,q.y); }
+ else d=(abs(v.x)+abs(v.y)-h.x)*.7071;
+ float a=clamp(.5-d,0.,1.)*f; o=vec4(m.rgb*a,a); }`));
+  gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return null;
+  const buf = gl.createBuffer(), U = (n) => gl.getUniformLocation(pr, n), uRes = U('res'), uK = U('k'), uNg = U('ng');
+  let cap = 8192, n = 0, f = new Float32Array(cap * 5), u = new Uint8Array(f.buffer), atlas = '', glyphs = 1;
+  gl.useProgram(pr); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0); gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 20, 16); gl.vertexAttribDivisor(0, 1); gl.vertexAttribDivisor(1, 1);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  return (cv.sink = {
+    begin(W, H, dpr, bg, gly, font) {
+      n = 0; gl.viewport(0, 0, cv.width, cv.height); gl.uniform2f(uRes, cv.width, cv.height); gl.uniform1f(uK, dpr); gl.clearColor(bg[0] / 255, bg[1] / 255, bg[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      if (gly && gly.join('') !== atlas) {                             // glyph atlas: one 64 px cell per character, white on black
+        atlas = gly.join(''); glyphs = gly.length;
+        const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = 64 * glyphs; c.height = 64; x.fillRect(0, 0, c.width, 64); x.fillStyle = '#fff'; x.font = `bold 48px ${font}`; x.textAlign = 'center'; x.textBaseline = 'middle';
+        gly.forEach((ch, i) => x.fillText(ch, i * 64 + 32, 32)); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      gl.uniform1f(uNg, glyphs);
+    },
+    put(kind, x, y, hx, hy, r, g, b) {
+      if (n === cap) { const old = f; cap *= 2; f = new Float32Array(cap * 5); f.set(old); u = new Uint8Array(f.buffer); }
+      const o = n++ * 5, q = o * 4 + 16; f[o] = x; f[o + 1] = y; f[o + 2] = hx; f[o + 3] = hy; u[q] = r; u[q + 1] = g; u[q + 2] = b; u[q + 3] = kind;
+    },
+    end() { gl.bufferData(gl.ARRAY_BUFFER, f.subarray(0, n * 5), gl.DYNAMIC_DRAW); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); },
+  });
+}
+
 function bootScene(SC) {
-  const s = createScene(SC, document.getElementById('c'), { dpr: window.MANUAL ? 1 : Math.min(2, window.devicePixelRatio || 1) });
+  const s = createScene(SC, document.getElementById('c'), { dpr: window.MANUAL ? 1 : Math.min(2, window.devicePixelRatio || 1), gpu: !window.MANUAL });
   window.LOOP = s.LOOP; window.INTRO = s.INTRO; window.render = s.render;
   if (!window.MANUAL) { const t0 = performance.now(); const f = (now) => { s.render((now - t0) / 1000); requestAnimationFrame(f); }; requestAnimationFrame(f); }
 }

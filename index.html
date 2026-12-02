@@ -67,6 +67,7 @@ body.drop #stage { outline: 2px dashed var(--hot); outline-offset: -6px; }
 <header>
   <h1>ascii <span>/ photo to dots to motion</span></h1>
   <span class="file primary">Open photo, map or project<input type="file" id="file" accept="image/*,.txt,.json" aria-label="Open a photo, a dot map (.txt) or a saved project (.json)"></span>
+  <button type="button" id="surprise">Surprise me</button>
   <span class="grow"></span>
   <button type="button" id="undo" disabled>Undo</button>
   <button type="button" id="reset">Reset all</button>
@@ -94,7 +95,7 @@ body.drop #stage { outline: 2px dashed var(--hot); outline-offset: -6px; }
     <div><button type="button" id="png">PNG</button><label>size <select id="pngx"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select></label><button type="button" id="svg">SVG</button><button type="button" id="html">HTML</button></div>
     <div><button type="button" id="mp4">MP4</button><label>fps <select id="fps"><option>30</option><option>60</option></select></label><label>loops <select id="loops"><option>1</option><option>2</option><option>4</option></select></label><label><input type="checkbox" id="withIntro" checked>intro</label></div>
     <div><button type="button" id="txt">TXT</button><button type="button" id="copy">Copy text</button><button type="button" id="project">Save project</button></div>
-    <footer>Your images stay in this browser. Built on <a href="https://github.com/0xSero/ascii-art">0xSero/ascii-art</a> (<a href="https://github.com/XanderHalloran/ascii-art/tree/web">source</a>). Grid by @samdape. Sample photos: Cleveland Museum of Art, CC0.</footer>
+    <footer>Your images stay in this browser. Built on <a href="https://github.com/0xSero/ascii-art">0xSero/ascii-art</a> (<a href="https://github.com/XanderHalloran/ascii-art/tree/web">source</a>). Grid by @samdape. Subject finder: U²-Net. Sample photos: Cleveland Museum of Art, CC0.</footer>
   </div>
 </aside>
 <script src="assets/engine.js"></script>

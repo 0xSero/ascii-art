@@ -1,17 +1,21 @@
 # ascii-art
 
 > **Web version:** [ascii.traqqit.com](https://ascii.traqqit.com). This branch (`web`) of the fork adds a browser GUI on top of
-> [0xSero/ascii-art](https://github.com/0xSero/ascii-art): sliders for the conversion, dots, color, motion and every engine layer, direct
-> painting on the grid, and PNG / SVG / MP4 / HTML / TXT export. It is static and runs entirely in the browser.
+> [0xSero/ascii-art](https://github.com/0xSero/ascii-art): open a photo and its subject is cut out and fitted for you, then 17 motion presets,
+> 8 looks (two-tone dots, halftone, real ASCII, blocks, pixels...), sliders for everything, painting on the grid, and
+> PNG / SVG / MP4 / HTML / TXT export. It is static and runs entirely in the browser; photos are never uploaded.
 >
 > ```sh
+> web/get-models.sh          # once: the subject finder (20 MB, pinned and checksummed, not in git)
 > python -m http.server      # then open http://localhost:8000
 > node web/test.mjs          # checks the JS port of photo_dots / rotate_map / stipple
 > web/deploy.sh              # maintainer: copy to the server
 > ```
 >
-> `index.html` + `web/app.js` are the GUI, `web/convert.js` is the port of the Python, `assets/engine.js` is the upstream engine wrapped as
-> `createScene(scene, canvas)` (the Python tools below use it unchanged). `web/vendor/mp4-muxer.mjs` is MIT, sample photos are CC0.
+> `index.html` + `web/app.js` are the GUI, `web/convert.js` is the port of the Python, `web/cutout.js` finds the subject. `assets/engine.js` is
+> the upstream engine wrapped as `createScene(scene, canvas)` with a WebGL renderer and more layers (see
+> [references/engine.md](references/engine.md)); the Python tools below still use it. mp4-muxer and onnxruntime-web are MIT, the U²-Net model
+> is Apache-2.0, sample photos are CC0.
 
 Turn any photo, sculpture, object or drawing into a figure made of dots on a fixed
 grid — charcoal ground, two grey tones, rare crimson — then animate it into a

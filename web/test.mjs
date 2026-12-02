@@ -1,7 +1,7 @@
 // node web/test.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { blur, percentile, floodBackground, photoToMap, textToMap, rotateMap, stipple, LATTICE } from './convert.js';
+import { blur, percentile, floodBackground, photoToMap, textToMap, rotateMap, stipple, autoLevels, LATTICE } from './convert.js';
 
 const { px: lx, py: ly, dim_dy, r_big, r_dim } = JSON.parse(fs.readFileSync(new URL('../assets/lattice.json', import.meta.url), 'utf8'));
 assert.deepEqual(LATTICE, { px: lx, py: ly, dim_dy, r_big, r_dim }, 'lattice matches assets/lattice.json');
@@ -26,11 +26,19 @@ assert.ok(count(conv({ top: 30 }), '#') < count(m, '#')); assert.ok(count(conv({
 assert.ok(conv({ invert: true })[0].trim().length > 0, 'invert lights the background');
 assert.equal(conv({ cut: 0.99 }).join('').trim(), '', 'nothing above the cut gives an empty map');
 
+// more tones means more distinct marks, never outside the alphabet; two tones stays two tones
+const marks = (o) => new Set(conv(o).join('')); assert.deepEqual([...marks({})].sort(), [' ', '#', '.']);
+const seven = marks({ tones: 7, top: 15, mid: 97, mix: 0.2 }); assert.ok(seven.size > 5 && [...seven].every((c) => ' .#@12345678'.includes(c)), [...seven].join());
+// auto levels: a dim subject spans the range afterwards, the empty part stays empty, a flat field is left alone
+const dim = Float32Array.from({ length: 1000 }, (_, i) => (i < 500 ? 0 : 0.05 + 0.1 * (i - 500) / 500)), lv = autoLevels(Float32Array.from(dim), true);
+assert.ok(lv[0] === 0 && lv[999] > 0.95 && lv[750] > 0.35 && lv[750] < 0.6, lv[750]); assert.equal(autoLevels(new Float32Array(50).fill(0.5), true)[9], 0.5);
+
 // flood stops at the disc, and a gradient background is still background
 for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = (y * w + x) * 4; if (!px[k]) px[k] = px[k + 1] = px[k + 2] = 20 + y / 8; }
 const bg = floodBackground(px, w, h, 25); assert.equal(bg[0], 1); assert.equal(bg[w * (h - 1) + 5], 1); assert.equal(bg[(h / 2) * w + w / 2], 0);
 
-assert.deepEqual(textToMap('\r\n\n   ##.\r\n    @x-\n\n'), ['##.', ' @#.']);
+assert.deepEqual(textToMap('\r\n\n   ##.\r\n    @5 \n\n'), ['##.', ' @5'], 'our own maps keep their marks');
+assert.deepEqual(textToMap(' W+.\n █░~'), ['#5.', '#2.'], 'other art is read by density');
 assert.deepEqual(textToMap(''), []); assert.deepEqual(textToMap('   \n  '), []);
 const sq = Array(10).fill('#'.repeat(19)); assert.equal(rotateMap(sq, 0), sq);
 const r90 = rotateMap(sq, 90); assert.ok(Math.abs(r90.length - 10) <= 1 && Math.abs(r90[2].length - 19) <= 1, 'a 19x10 block is square in pixels, so 90 degrees keeps its shape');

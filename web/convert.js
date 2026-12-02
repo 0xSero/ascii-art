@@ -98,15 +98,29 @@ export function tone(rgba, rgb, w, h, o = {}) {
   return a;
 }
 
-// Photo -> dot map rows ('#' bright, '.' dim, '@' highlight) plus the mean colour of every cell.
+// Stretch the subject's own tones to the full range, in place. With a mask (cut-out or removed backdrop) it also lifts a
+// dark subject so its median lands mid-scale; without one the backdrop would be lifted too, so it only stretches.
+export function autoLevels(a, masked) {
+  const on = new Uint8Array(a.length); for (let i = 0; i < a.length; i++) on[i] = a[i] > 0.004;
+  const lo = percentile(a, on, 1), hi = percentile(a, on, 99); if (!(hi - lo > 0.04)) return a;
+  const med = clamp((percentile(a, on, 50) - lo) / (hi - lo), 0.05, 0.95), g = masked ? clamp(Math.log(0.45) / Math.log(med), 0.45, 1.5) : 1;
+  for (let i = 0; i < a.length; i++) if (on[i]) a[i] = 0.06 + 0.94 * clamp((a[i] - lo) / (hi - lo)) ** g;
+  return a;
+}
+
+// Photo -> dot map rows plus the mean colour of every cell. '.' dim, '1'-'8' the tones between, '#' bright, '@' highlight.
 // rgba is the image already resized to w x h, which spans rows x py lattice pixels times s.
 export function photoToMap(rgba, w, h, rows, cols, s, o = {}) {
   const P = (o.px || LATTICE.px) * s, Q = (o.py || LATTICE.py) * s;
-  const rgb = adjust(rgba, o), a = blur(tone(rgba, rgb, w, h, o), w, h, (o.blur ?? 4) * s);
+  const rgb = adjust(rgba, o), t = tone(rgba, rgb, w, h, o);
+  if (o.levels) { let holes = 0; for (let i = 0; i < t.length; i += 7) holes += rgba[i * 4 + 3] < 128; autoLevels(t, o.bgTol > 0 || holes * 7 > t.length * 0.02); }
+  const a = blur(t, w, h, (o.blur ?? 4) * s);
   const fg = new Uint8Array(a.length), cut = o.cut ?? 0.12, mix = o.mix ?? 0.7, wide = blur(a, w, h, 60 * s);
-  for (let i = 0; i < a.length; i++) { fg[i] = a[i] > cut; a[i] = fg[i] ? a[i] - mix * wide[i] + mix / 2 : 0; }   // local contrast
+  const fine = o.detail > 0 ? blur(a, w, h, 14 * s) : null;           // detail: sharpen features (eyes, lips) a few cells across
+  for (let i = 0; i < a.length; i++) { fg[i] = a[i] > cut; a[i] = fg[i] ? a[i] - mix * wide[i] + mix / 2 + (fine ? o.detail * (a[i] - fine[i]) : 0) : 0; }   // local contrast
   const top = o.top ?? 58, hi = percentile(a, fg, 100 - top), mid = percentile(a, fg, 100 - Math.max(top, o.mid ?? 86));
-  const lit = o.hi > 0 ? percentile(a, fg, 100 - Math.min(top, o.hi)) : Infinity;
+  const lit = o.hi > 0 ? percentile(a, fg, 100 - Math.min(top, o.hi)) : Infinity, between = Math.max(0, Math.round(o.tones ?? 2) - 2);
+  const mark = (v) => { if (v > lit) return '@'; if (v > hi) return '#'; if (!(v > mid)) return ' '; const k = Math.floor((v - mid) / Math.max(1e-6, hi - mid) * (between + 1)); return k < 1 ? '.' : String(clamp(Math.round(k / (between + 1) * 9), 1, 8)); };
   const wx = Math.max(0, Math.round(7 * s)), wy = Math.max(0, Math.round(12 * s)), map = [], colors = new Float32Array(rows * cols * 3);
   for (let j = 0; j < rows; j++) {
     const y = Math.floor((j + 0.5) * Q), y0 = Math.max(0, y - wy), y1 = Math.min(h - 1, y + wy); let line = '';
@@ -115,17 +129,23 @@ export function photoToMap(rgba, w, h, rows, cols, s, o = {}) {
       let v = 0, n = 0, r = 0, g = 0, b = 0;
       for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) { const k = yy * w + xx; v += a[k]; r += rgb[k * 3]; g += rgb[k * 3 + 1]; b += rgb[k * 3 + 2]; n++; }
       v = n ? v / n : 0; const c = (j * cols + i) * 3; if (n) { colors[c] = r / n; colors[c + 1] = g / n; colors[c + 2] = b / n; }
-      line += v <= 0 ? ' ' : v > lit ? '@' : v > hi ? '#' : v > mid ? '.' : ' ';
+      line += v <= 0 ? ' ' : mark(v);
     }
     map.push(line);
   }
   return { map, cols, colors };
 }
 
-// Any pasted text -> a clean map. Light punctuation becomes dim, anything else bright.
+// Any pasted text -> a clean map. Our own maps keep their marks; other ASCII art is read by how heavy each character prints.
+const DENSE = '$@B%8&WM#*oahkbdpqwmZO0QLCJUYXzcvunxrjft/\\|()1{}[]?-_+~<>i!lI;:,"^`\'.';
 export function textToMap(text) {
-  const rows = text.replace(/\r/g, '').replace(/\t/g, '    ').split('\n').slice(0, 300).map((r) => [...r].slice(0, 400)
-    .map((c) => (c === '#' || c === '@' || c === '.' || c === ' ' ? c : /\s/.test(c) ? ' ' : /[,:;'"`\-_~^·]/.test(c) ? '.' : '#')).join('').trimEnd());
+  const own = /^[ .#@1-8\s]*$/.test(text);
+  const char = (c) => {
+    if (/\s/.test(c)) return ' '; if (own) return c; if (c === '@') return '@';
+    const q = '.:-=+*#%@'.indexOf(c), k = DENSE.indexOf(c), v = q >= 0 ? (q + 1) / 9 : k >= 0 ? 1 - k / (DENSE.length - 1) : ({ '█': 1, '▓': 0.75, '▒': 0.5, '░': 0.25, '·': 0.1 })[c] ?? 0.8;
+    return v > 0.75 ? '#' : v < 0.25 ? '.' : String(clamp(Math.round(v * 9), 1, 8));
+  };
+  const rows = text.replace(/\r/g, '').replace(/\t/g, '    ').split('\n').slice(0, 300).map((r) => [...r].slice(0, 400).map(char).join('').trimEnd());
   while (rows.length && !rows[0]) rows.shift();
   while (rows.length && !rows.at(-1)) rows.pop();
   const pad = Math.min(...rows.filter(Boolean).map((r) => r.search(/\S/)));
@@ -136,6 +156,7 @@ export function textToMap(text) {
 export function rotateMap(rows, deg, px = LATTICE.px, py = LATTICE.py) {
   if (!deg || !rows.length) return rows;
   const cols = Math.max(...rows.map((r) => r.length)), w = cols * px, h = rows.length * py, t = deg * Math.PI / 180, cs = Math.cos(t), sn = Math.sin(t);
+  const many = rows.some((r) => /[1-8]/.test(r)), val = (c) => (c === '#' || c === '@' ? 1 : c === '.' ? 0.45 : c >= '1' && c <= '8' ? 0.45 + 0.55 * c / 9 : 0);
   const W = Math.abs(w * cs) + Math.abs(h * sn), H = Math.abs(w * sn) + Math.abs(h * cs), C = Math.round(W / px), R = Math.round(H / py), out = [];
   for (let j = 0; j < R; j++) {
     let line = '';
@@ -143,10 +164,9 @@ export function rotateMap(rows, deg, px = LATTICE.px, py = LATTICE.py) {
       let v = 0;
       for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) {                       // 25 samples over the cell's window
         const x = (i + 0.5) * px - W / 2 + a * px * 0.22, y = (j + 0.5) * py - H / 2 + b * py * 0.16;
-        const c = rows[Math.floor((-x * sn + y * cs + h / 2) / py)]?.[Math.floor((x * cs + y * sn + w / 2) / px)];
-        v += c === '#' || c === '@' ? 1 : c === '.' ? 0.45 : 0;
+        v += val(rows[Math.floor((-x * sn + y * cs + h / 2) / py)]?.[Math.floor((x * cs + y * sn + w / 2) / px)]) / 25;
       }
-      line += v > 25 * 0.55 ? '#' : v > 25 * 0.2 ? '.' : ' ';
+      line += many ? (v > 0.95 ? '#' : v > 0.5 ? String(clamp(Math.round((v - 0.45) / 0.55 * 9), 1, 8)) : v > 0.2 ? '.' : ' ') : v > 0.55 ? '#' : v > 0.2 ? '.' : ' ';
     }
     out.push(line.trimEnd());
   }

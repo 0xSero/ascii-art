@@ -45,6 +45,29 @@ it doesn't self-animate, which is how `grab_frames.py` captures frames.
 | `stream` | a signal from the sky: fine stipple rain falling from above the frame, converging on and sinking into `to` [c, r] on the figure (draw BEFORE `figure` so the lattice absorbs the motes); data pulses travel down the fall, rare crimson packets ride it | `to` [c, r], `count` (700), `span` (700), `sink` (0.4 rows past the hairline), `pulses` (2), `pulseW` (0.07), `pulseAmp` (0.9), `speed` (1: >1 recycles the fall faster via integer cycle counts), `red` (0.03), `sway`, `turns`, `axisSway`, `at` [t0, t1] intro ramp |
 | `sigil` | the signal condenses into a mark: concentric stipple rings that rain in from the sky and assemble during the intro, then breathe with pulses rippling outward; a crimson core arrives last; the pour threads the centre | `at` [c, r] centre, `radius` px (140), `rings` (4), `pitch` (7.5), `red` (0.05), `assemble` [t0, stagger, dur] |
 
+### Layers added in this fork
+These read the figure's filled outline (`outline()`, `inside(x, y)` in the engine), so they can land on it, pass behind it or start at its edge.
+
+| type | effect | params (defaults) |
+|---|---|---|
+| `rain` | drops across the whole frame, near and far; those in the figure's plane land on its outline, splash and run down its dots. Slow, swaying and without streaks it is snow | `rate` (240 drops/s), `speed` (1.15 frame heights/s), `slant` ° (5), `streak` px (44), `size` (1), `sway` px (0), `hit` (0.8 of the drops in its path), `front` (0.15 fall in front), `splash` (1), `runoff` (30 runs), `rest` s (0.35), `red` (0.02), `at` |
+| `matrix` | heads run down the lattice's own columns with fading tails; the figure lights up as they cross it | `density` (0.8 per column), `speed` (3: most passes per loop), `tail` (14 cells), `strength` (0.7), `floor` (0.5: figure brightness between passes), `red` (0.02), `at` |
+| `orbit` | a tilted ring of motes round the figure, hidden where it passes behind | `center` [c, r], `radius` px (420), `width` (0.2), `tilt` ° (74), `roll` ° (-12), `count` (800), `thick` (0.03), `cycles` (1), `red` (0.03), `at` |
+| `halo` | rings of dots behind the figure, turning against each other while light ripples outward | `center` [c, r], `radius` px (460), `inner` (0.6), `rings` (6), `pitch` (14), `spin` (3), `waves` (2), `front` (false), `red` (0.01) |
+| `dissolve` | a gust carries the figure off dot by dot, then new dots arrive from upwind and rebuild it | `hold` (0.4 of the loop whole), `distance` px (520), `swirl` (0.5), `red` (0.03) |
+| `wave` | dot size (and position) rides a wave, from a point or along an angle | `at` [c, r], `linear` (false), `angle` ° (90), `length` px (260), `cycles` (2), `size` (0.45), `push` px (0) |
+| `scan` | a bright row sweeps down; the figure glows behind it and fades until the next pass | `passes` (2), `fade` (0.6), `floor` (0.35), `jitter` px (0) |
+| `glitch` | now and then a few rows jump sideways by whole cells over an accent ghost. List it before `figure` | `amount` (0.4), `rate` (7 steps/s), `reach` cells (5) |
+
+Options added to existing layers: `embers` `edge` (only from the rim), `ambient` (sparks passing behind), `dir` [x, y] (their own wind), `size`;
+`stream` `funnel` (1 converges on `to` as before, 0 falls straight), `through` (passes behind and in front to the bottom), `front`;
+`figure` layer `enter` (`fade`, `assemble`, `scan`, `type`, `none`). Dust keeps the tint of the dot it left.
+
+Scene options added: `shape` (`circle`, `square`, `diamond`, `ascii`), `ramp` (characters from light to heavy) and `glyph` (size) for `ascii`;
+`figure.sink` (0–1: how far dark tones fade into the ground). Maps may use `1`–`8` for tones between `.` and `#`.
+
+Layers may return `pre(tt, t, T)`, called before anything draws, and may push to `mods`: `(dot, {x, y, r, a, c}, tt, t, T)` reshapes one figure dot.
+
 ### `tentacles` parameters
 - **Placement:** `items` [{`root` [c, r], `angle` °, `length` px, `width` px,
   `curl`, `writhe`, `grow`}] designs each one. Without `items`, the layer
