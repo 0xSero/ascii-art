@@ -5,3 +5,6 @@ frames/
 *.mp4
 work/
 source.png
+
+web/vendor/ort/
+web/vendor/*.onnx
