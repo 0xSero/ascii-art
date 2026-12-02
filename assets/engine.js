@@ -1,8 +1,9 @@
-// ascii-art scene engine. Draws a dot-lattice figure plus effect layers from window.SCENE onto <canvas id="c">.
+// ascii-art scene engine. createScene(SC, canvas) draws a dot-lattice figure plus effect layers and returns { render, ... }.
+// A page that sets window.SCENE gets it drawn onto <canvas id="c"> (bootScene, at the end of this file).
 // Every motion is periodic in LOOP seconds (seamless loop); an optional INTRO plays once before the loop.
 // render(tt) takes absolute seconds; with window.MANUAL = true the page does not self-animate.
-(() => {
-const SC = window.SCENE, MAP = SC.figure.map, LAT = SC.lattice;
+function createScene(SC, cv, opt = {}) {
+const MAP = SC.figure.map, LAT = SC.lattice;
 const [W, H] = SC.size || [1920, 1080], LOOP = SC.loop || 8, INTRO = SC.intro || 0;
 let seed = SC.seed || 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
@@ -45,11 +46,24 @@ function addPart(src, x, y, r, big, red, cyc, color, speed) {
   parts.push(p); return p;
 }
 
-const cv = document.getElementById('c'), g = cv.getContext('2d');
-const dpr = window.MANUAL ? 1 : Math.min(2, window.devicePixelRatio || 1);
+const g = cv.getContext('2d'), dpr = opt.dpr || 1;
 cv.width = W * dpr; cv.height = H * dpr; g.scale(dpr, dpr);
-const col = (c, a) => `rgb(${BG.map((b, k) => Math.round(b + (c[k] - b) * a)).join(',')})`;
-function dot(x, y, r, c, a) { if (a <= 0.015) return; g.fillStyle = col(c, Math.min(1, a)); g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill(); }
+const inks = new WeakMap();                                             // colour -> its 128 blends toward the ground, built as needed
+function col(c, a) {
+  let m = inks.get(c); if (!m) inks.set(c, m = []);
+  const q = Math.round(a * 127), v = q / 127;
+  return m[q] || (m[q] = `rgb(${Math.round(BG[0] + (c[0] - BG[0]) * v)},${Math.round(BG[1] + (c[1] - BG[1]) * v)},${Math.round(BG[2] + (c[2] - BG[2]) * v)})`);
+}
+const SHAPE = SC.shape || 'circle', RB = LAT.r_big * S;                   // circle | square | diamond | ascii (a character picked by dot size)
+function dot(x, y, r, c, a) {
+  if (a <= 0.015) return;
+  g.fillStyle = col(c, Math.min(1, a));
+  if (SHAPE === 'square') { g.fillRect(x - r, y - r, 2 * r, 2 * r); return; }
+  if (SHAPE === 'ascii') { const k = r / RB; g.fillText(k > 1.05 ? '@' : k > 0.8 ? '#' : k > 0.55 ? '*' : k > 0.35 ? ':' : '.', x, y); return; }
+  g.beginPath();
+  if (SHAPE === 'diamond') { const q = r * 1.25; g.moveTo(x, y - q); g.lineTo(x + q, y); g.lineTo(x, y + q); g.lineTo(x - q, y); g.closePath(); } else g.arc(x, y, r, 0, TAU);
+  g.fill();
+}
 const breakA = (d, tt) => d.brk == null ? 1 : 1 - sstep(d.brk, d.brk + 0.8, tt);
 
 // ---------- layers ----------
@@ -173,7 +187,7 @@ const make = {
         const x = s.d.x + Math.cos(s.a) * dr - Math.sin(s.a) * sw;
         const y = s.d.y + Math.sin(s.a) * dr + Math.cos(s.a) * sw;
         const w = Math.sin(T * wv.rings - rr * (wv.rings * 5) + s.ph * 0.6);
-        const band = Math.exp(-(((rr - ((t / LOOP) * sweep)) * 3.4) ** 2)) * (1 - rr);
+        const band = Math.exp(-(((rr - ((t / LOOP) * sweep)) * 3.4) ** 2)) * (1 - rr) * sstep(0, 0.12, t / LOOP) * (1 - sstep(0.88, 1, t / LOOP));   // off at the loop point
         if (rr < core) { dot(x, y, s.d.r * (1.1 + 0.06 * Math.sin(T * 2 + s.ph)), HI, on2); continue; }
         const a = (s.d.big ? 0.92 : 0.82) + w * (s.d.big ? wv.amp : wv.amp * 1.5) + band * (s.d.big ? 0.45 : 0.8);
         dot(x, y, s.d.r, s.d.big ? BRIGHT : DIM, Math.min(1, a) * on2 * breakA(s.d, tt));
@@ -308,7 +322,7 @@ const make = {
       const g0 = o.grow?.[0] ?? 0.4, gd = o.grow?.[1] ?? 3.2;
       const uMax = INTRO ? sstep(0, 1, (tt - g0) / gd) : 1;
       if (uMax <= 0.001) return;
-      const pulseU = (t / LOOP) * (o.pulses ?? 2), snapEnd = LR[1];
+      const pulseU = (((t / LOOP) * (o.pulses ?? 2)) % 1) * 1.4 - 0.2, snapEnd = LR[1];     // enters before the root and leaves past the tip, so it never pops
       cells.clear();
       const st = [];
       let last = null;
@@ -521,12 +535,19 @@ function drawParts(tt, t) {
   }
 }
 
-window.LOOP = LOOP; window.INTRO = INTRO;
-window.render = function (tt) {
+function render(tt) {
   const t = (((tt - INTRO) % LOOP) + LOOP) % LOOP, T = t / LOOP * TAU;
   g.fillStyle = `rgb(${BG})`; g.fillRect(0, 0, W, H);
+  if (SHAPE === 'ascii') { g.font = `bold ${(RB * 3).toFixed(1)}px ui-monospace, Consolas, Menlo, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle'; }
   for (const l of L) if (l.draw) l.draw(tt, t, T);
   drawParts(tt, t);
-};
-if (!window.MANUAL) { const t0 = performance.now(); const f = (now) => { render((now - t0) / 1000); requestAnimationFrame(f); }; requestAnimationFrame(f); }
-})();
+}
+return { render, LOOP, INTRO, W, H, OX, OY, P, Q };
+}
+
+function bootScene(SC) {
+  const s = createScene(SC, document.getElementById('c'), { dpr: window.MANUAL ? 1 : Math.min(2, window.devicePixelRatio || 1) });
+  window.LOOP = s.LOOP; window.INTRO = s.INTRO; window.render = s.render;
+  if (!window.MANUAL) { const t0 = performance.now(); const f = (now) => { s.render((now - t0) / 1000); requestAnimationFrame(f); }; requestAnimationFrame(f); }
+}
+if (window.SCENE) bootScene(window.SCENE);
