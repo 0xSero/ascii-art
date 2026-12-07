@@ -163,6 +163,7 @@ The scripts find `assets/` themselves, so run them from anywhere.
 | `scripts/render_map.py MAP OUT [scale]` | step 3: map → PNG + SVG |
 | `scripts/rotate_map.py MAP DEG SCALE OUT` | step 4: tilt or scale a map on the same grid |
 | `scripts/build_scene.py SCENE.json OUT.html` | steps 5–6: scene description → animated page (`assets/engine.js`) |
+| `scripts/sdf_to_mol3d.py IN.sdf OUT.json` | a molecule (3D SDF) → atoms/bonds for a turning `figure.mol3d` |
 | `scripts/grab_frames.py HTML SHEET.png sheet` / `HTML DIR FPS SECS` | step 7: contact sheet / all frames |
 
 The engine covers the effects in the step 5 table as composable layers; the
