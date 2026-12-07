@@ -37,7 +37,9 @@ def stipple(o, base, seed):
 
 scene_path, out = sys.argv[1], sys.argv[2]
 sc = json.load(open(scene_path)); base = os.path.dirname(os.path.abspath(scene_path))
-sc['figure']['map'] = open(os.path.join(base, sc['figure']['map'])).read().rstrip('\n')
+if 'map' in sc['figure']: sc['figure']['map'] = open(os.path.join(base, sc['figure']['map'])).read().rstrip('\n')
+m3 = sc['figure'].get('mol3d')                                         # {"file": atoms/bonds JSON, ...options} or inline
+if isinstance(m3, dict) and 'file' in m3: sc['figure']['mol3d'] = {**json.load(open(os.path.join(base, m3.pop('file')))), **m3}
 if isinstance(sc['figure'].get('tints'), str): sc['figure']['tints'] = json.load(open(os.path.join(base, sc['figure']['tints'])))
 sc['lattice'] = json.load(open(os.path.join(ASSETS, 'lattice.json')))
 for n, l in enumerate(sc['layers']):

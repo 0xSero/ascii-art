@@ -2,7 +2,7 @@
 // Every motion is periodic in LOOP seconds (seamless loop); an optional INTRO plays once before the loop.
 // render(tt) takes absolute seconds; with window.MANUAL = true the page does not self-animate.
 (() => {
-const SC = window.SCENE, MAP = SC.figure.map, LAT = SC.lattice;
+const SC = window.SCENE, MAP = SC.figure.map || '', LAT = SC.lattice;   // map may be omitted with figure.mol3d
 const [W, H] = SC.size || [1920, 1080], LOOP = SC.loop || 8, INTRO = SC.intro || 0;
 let seed = SC.seed || 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
@@ -26,6 +26,51 @@ rows.forEach((row, j) => [...row].forEach((ch, i) => {
   const tc = tn ? (big ? BRIGHT : DIM).map((v, k) => Math.round(v + (tn[k] * (big ? 245 : 215) - v) * tn[3])) : null;
   dots.push({ i, j, big, hi, x, y: y + (big ? 0 : LAT.dim_dy * S), r: (big ? LAT.r_big * (hi ? 1.12 : 1) : LAT.r_dim * (F.dimScale || 1)) * S, m: 1 + Math.floor(rnd() * 3), ph: rnd() * TAU, parts: [], brk: null, tc, gold: !!(tn && tn[4]) });
 }));
+
+// optional 3D figure (figure.mol3d: {atoms:[[x,y,z,el]], bonds:[[a,b]]}, Angstrom): a ball-and-stick model that turns
+// about the vertical axis on whole turns per loop and is re-drawn onto the same lattice every frame (z-buffered,
+// lit side bright, shadow side dim, specular cells white). dots[] is rebuilt in place; d.own = atom index.
+const M3 = F.mol3d, MP = [];
+let molUpdate = null;
+if (M3) {
+  const k = M3.k ?? 70, cx0 = F.cx ?? W / 2, cy0 = OY + rows.length * Q / 2 + (M3.dy || 0);
+  const RAD = Object.assign({ C: 0.42, N: 0.42, O: 0.42, S: 0.5, H: 0.26 }, M3.radii || {}), RB = M3.stick ?? 0.15;
+  const lv = M3.light || [-0.45, -0.6, 0.75], ln = Math.hypot(...lv), LV = lv.map((v) => v / ln);
+  const tilt = (M3.tilt ?? 12) * Math.PI / 180, ct = Math.cos(tilt), st = Math.sin(tilt), DEP = M3.depth ?? 0.25;
+  const A = M3.atoms, sph = A.map((a, n) => ({ p: a, r: RAD[a[3]] ?? 0.4, own: n, H: a[3] === 'H' }));
+  for (const [a, b] of M3.bonds) {                                     // sticks as runs of small spheres, owned by the nearer atom
+    const pa = A[a], pb = A[b], len = Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]), n = Math.ceil(len / (RB * 0.5));
+    for (let s = 1; s < n; s++) { const u = s / n; sph.push({ p: [0, 1, 2].map((q) => pa[q] + (pb[q] - pa[q]) * u), r: RB, own: u < 0.5 ? a : b, H: (u < 0.5 ? pa : pb)[3] === 'H', stick: true }); }
+  }
+  const zmax = Math.max(...A.map((a) => Math.hypot(a[0], a[2]))) * k;
+  const hsh = (i, j) => { const v = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return v - Math.floor(v); };
+  molUpdate = (t) => {
+    const th = TAU * (M3.turns ?? 1) * t / LOOP + (M3.phase ?? 0) * Math.PI / 180, c = Math.cos(th), s = Math.sin(th);
+    const cells = new Map();
+    MP.length = 0;
+    for (const a of A) { const x = a[0] * c + a[2] * s, z = -a[0] * s + a[2] * c; MP.push([cx0 + x * k, cy0 + (a[1] * ct - z * st) * k, (RAD[a[3]] ?? 0.4) * k]); }
+    for (const q of sph) {
+      const [x0, y0, z0] = q.p, x = x0 * c + z0 * s, z1 = -x0 * s + z0 * c, y = y0 * ct - z1 * st, z = y0 * st + z1 * ct;
+      const X = cx0 + x * k, Y = cy0 + y * k, R = q.r * k, Z = z * k;
+      const i0 = Math.ceil((X - R - OX) / P - 1), i1 = Math.floor((X + R - OX) / P - 1), j0 = Math.ceil((Y - R - OY) / Q - 0.6), j1 = Math.floor((Y + R - OY) / Q - 0.6);
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const [px, py] = at(i, j), dx = px - X, dy = py - Y, d2 = dx * dx + dy * dy;
+        if (d2 >= R * R) continue;
+        const h = Math.sqrt(R * R - d2), zt = Z + h, key = i * 4096 + j, o = cells.get(key);
+        if (o && o.z >= zt) continue;
+        cells.set(key, { i, j, z: zt, lam: (dx * LV[0] + dy * LV[1] + h * LV[2]) / R, own: q.own, H: q.H, stick: q.stick });
+      }
+    }
+    dots.length = 0;
+    for (const e of cells.values()) {
+      const big = e.lam > (M3.dimBelow ?? 0.12) && !(e.H && e.lam < 0.45), hi = !e.H && !e.stick && e.lam > (M3.hiAbove ?? 0.93), [x, y] = at(e.i, e.j);
+      dots.push({ i: e.i, j: e.j, big, hi, x, y: y + (big ? 0 : LAT.dim_dy * S), r: (big ? LAT.r_big * (hi ? 1.12 : 1) : LAT.r_dim * (F.dimScale || 1)) * S,
+        m: 1 + Math.floor(hsh(e.i, e.j) * 3), ph: hsh(e.j, e.i) * TAU, parts: [], brk: null, tc: null, own: e.own,
+        za: 1 - DEP * (1 - Math.min(1, Math.max(0, (e.z / zmax + 1) / 2))) });
+    }
+  };
+  molUpdate(0);
+}
 
 // wind: steady drift plus curl of a few sines
 const WD = SC.wind || {}, WDIR = WD.dir || [-1, -0.32], TURB = WD.turb ?? 0.9;
@@ -76,7 +121,7 @@ const make = {
         py: f.pourFrom != null ? at(0, f.pourFrom)[1] : null,
         el: f.ellipse ? { a: f.ellipse[0] * P, b: f.ellipse[1] * P, cs: Math.cos(rot), sn: Math.sin(rot) } : null };
     });
-    const gl = (o.glows || []).map(g => ({ c: at(g.at[0], g.at[1]), r: (g.r ?? 2.2) * P,
+    const gl = (o.glows || []).map(g => ({ atom: g.atom, c: g.at ? at(g.at[0], g.at[1]) : null, r: (g.r ?? 2.2) * P,
       col: hex(g.color || '#e02440'), cy: g.cycles ?? 2, amp: g.amp ?? 0.9, ph: g.phase ?? 0 }));
     return { draw(tt, t, T) {
       const by = OY - 200 + (t / LOOP) * (rows.length * Q + 400);
@@ -101,8 +146,10 @@ const make = {
           if (f > 0.02) colr = colr.map((v, k) => Math.round(v + (fl.col[k] - v) * Math.min(1, f)));
         }
         let rr = d.r;
-        for (const g of gl) { const dd = Math.hypot(d.x - g.c[0], d.y - g.c[1]);            // eyes lit from within
-          if (dd < g.r) { const w = Math.pow(0.5 + 0.5 * Math.sin(T * g.cy + g.ph), 3) * g.amp * (1 - dd / g.r);
+        if (d.za != null) a *= d.za;                                                       // mol3d: far side a little dimmer
+        for (const g of gl) { if (g.atom != null && d.own !== g.atom) continue;
+          const gc = g.atom != null ? MP[g.atom] : g.c, gr = g.atom != null ? MP[g.atom][2] * 1.25 : g.r, dd = Math.hypot(d.x - gc[0], d.y - gc[1]);   // eyes lit from within
+          if (dd < gr) { const w = Math.pow(0.5 + 0.5 * Math.sin(T * g.cy + g.ph), 3) * g.amp * (g.atom != null ? 1 - 0.4 * dd / gr : 1 - dd / gr);
             colr = colr.map((v, k) => Math.round(v + (g.col[k] - v) * Math.min(1, w)));
             a *= 1 + 0.5 * w; rr = d.r * (1 + 0.35 * w); } }
         for (const p of d.parts) a *= 0.15 + 0.85 * sstep(0.04, 0.45, age(p, t));
@@ -524,6 +571,7 @@ function drawParts(tt, t) {
 window.LOOP = LOOP; window.INTRO = INTRO;
 window.render = function (tt) {
   const t = (((tt - INTRO) % LOOP) + LOOP) % LOOP, T = t / LOOP * TAU;
+  if (molUpdate) molUpdate(t);
   g.fillStyle = `rgb(${BG})`; g.fillRect(0, 0, W, H);
   for (const l of L) if (l.draw) l.draw(tt, t, T);
   drawParts(tt, t);

@@ -1,0 +1,18 @@
+{
+ "title": "Caffeine, turning",
+ "size": [1920, 1080],
+ "loop": 8,
+ "intro": 2,
+ "seed": 7,
+ "figure": {
+  "mol3d": { "file": "../caffeine.mol3d.json", "k": 105, "tilt": 12, "turns": 1 },
+  "scale": 0.42,
+  "cx": 960
+ },
+ "layers": [
+  { "type": "specks", "count": 120 },
+  { "type": "figure",
+    "fills": [ { "at": [0, -40], "radius": 400, "strength": 0.5, "cycles": 2, "floor": 0, "freq": 0.022, "pour": true, "sharp": true, "color": "#7a2ab8" } ],
+    "glows": [ { "atom": 3, "color": "#e02440", "cycles": 2, "amp": 0.95 } ] }
+ ]
+}
